@@ -1,130 +1,129 @@
-# 🔬 EE200: Audio Fingerprinting System
+# Audio fingerprinting
 
-### Signals, Systems & Networks — Course Project Report
-**Indian Institute of Technology Kanpur (IITK)**
+A Streamlit app that names which of 50 songs a short clip comes from, and where in the song it starts, by matching pairs of spectrogram peaks: the idea behind Shazam.
 
-Link:https://ee200-audio-fingerprinting-nnzthh9subkmfzubkog5og.streamlit.app/
+Course project for EE200 Signals, Systems & Networks, IIT Kanpur.
+**Live demo:** <https://ee200-audio-fingerprinting-nnzthh9subkmfzubkog5og.streamlit.app/>
 
-A high-fidelity audio fingerprinting system implemented via a Streamlit web application. Based on the landmark-pairing algorithm framework (the core concept behind Shazam), this application extracts time-frequency spectrogram features, constructs robust constellation maps, generates combinatorial forward-hashes, and identifies short, noisy, or time-shifted audio clips against an indexed library in milliseconds.
+![The app identifying a 30-second demo clip of A Day In The Life: per-stage timing cards adding up to 96 ms, a match score of 757 against 6 for the next song, and the clip's spectrogram and peaks](docs/app.png)
 
----
+## Results
 
-## 📋 Theoretical Framework & Core Concept
+Measured on 2,000 held-out clips: 5- and 15-second clips cut from the second half of each song, under ten conditions (clean, noise, other sample rates, pitch and tempo changes, and a simulated speaker-to-microphone path). The threshold was picked on separate clips from the first half of each song. "Before" is the previous version of the code (commit `3bebf03`); "after" is this version.
 
-The core objective of an audio fingerprinting system is to identify an unknown audio query by matching it against a pre-indexed database of reference tracks. This implementation relies on the fact that while noise, compression, and channel distortion alter the absolute amplitude of an audio signal, the local maxima (the highest energy peaks) in the time-frequency spectrogram remain highly stable.
+1. **Clips at another sample rate are now recognized.** A clip at 44.1, 22.05, 16 or 8 kHz used to be named in 0–4% of cases, because its spectrogram bins and frames did not line up with the library's 48 kHz songs. Every clip is now resampled to 48 kHz first, and 94–99% are named.
+2. **No wrong answers, with a threshold chosen from data.** A wrong song was named 0 times in 2,000 clips. It was also named 0 times when each clip's own song was removed from the library, the hardest case for a false match, and 20 noise-only clips were all rejected. The threshold of 12 agreeing hashes comes from the tuning clips, where no wrong song scored above 10; the old fixed threshold of 30 turned away many right answers. Across all 2,000 held-out clips, the right song is now named 1,601 times, against 660 before.
+3. **Better in noise, and faster.** With noise as loud as the music, 72% of 5-second clips are named (was 32%); through a simulated speaker, room and microphone, 92% (was 52%). Matching a 5-second clip takes 14 ms (median; was 35 ms), not counting reading the file.
 
-### 1. Spectrogram Peak Extraction
-The incoming continuous audio signal is converted into a digital representation and evaluated via a Short-Time Fourier Transform (STFT). To find robust landmark points, a 2D neighborhood maximum filter scans the log-spectrogram space:
+Evidence: [`results/benchmark.json`](results/benchmark.json) and [`results/threshold.json`](results/threshold.json) (summary tables, then one line per clip), both written by [`evaluate.py`](evaluate.py).
 
-    S_dB(f, t) = 10 * log10(|STFT{y}|^2 + epsilon)
+## How it works
 
-A coordinate (f, t) is selected as a peak if its magnitude is the absolute highest within a localized neighborhood window (15 x 15) and its energy passes a baseline silence suppression threshold of -70 dB. Subsonic filtering ignores all frequencies below 90 Hz to bypass low-frequency industrial hums, ground loops, and non-lethal noise floor baselines.
+![How a clip is matched, in four panels: the waveform of a 10-second clip; its spectrogram with 400 peaks; a close-up of peaks joined into hashes; and the number of hashes per time offset, with one spike of 39 at 22.0 s](docs/how-it-works.png)
 
-### 2. Combinatorial Hashing
-To make the search invariant to global time shifts, individual peaks are not indexed alone. Instead, an anchor peak (t1, f1) is combinatorially paired with a target peak (t2, f2) inside a forward-looking target zone bounded by a maximum time gap (max_time_gap = 35). This generates a translation-invariant hash key:
+1. **Sound.** Decode the clip and resample it to 48 kHz, so it lands on the same time-frequency grid as the library.
+2. **Peaks.** Take a spectrogram (1,024-sample frames, 10.7 ms apart) and keep its loudest local maxima: points that are the loudest in a 15 × 15 square of bins and frames around them, above 90 Hz and −70 dB, at most 40 per second. Strong peaks are the part of a spectrogram most likely to survive noise and compression.
+3. **Hashes.** Pair each peak with the next 3 peaks up to 0.37 s later. Each pair gives a hash (f1, f2, time gap) that does not depend on where the clip starts. The library stores the hashes of all 50 songs, each with the frame where it occurs.
+4. **Match.** Every clip hash found in the library votes for a song and an offset: song frame minus clip frame. For the right song, many votes agree on one offset and form a spike; for other songs they scatter. The score is the height of the spike, and a song is named only if it reaches 12.
 
-    Hash Key = (f1, f2, t2 - t1)
+All four steps live in [`fingerprint.py`](fingerprint.py). The app, the library builder, the benchmark and the tests all import them from there.
 
-This key is stored in a hash table dictionary linked to the absolute time offset of the anchor from the start of the track: Delta_t_anchor = t1.
+## Worked example
 
-### 3. Time-Coherence Alignment & Scoring
-When an unidentified audio clip is analyzed, its query hashes are generated using the exact same processing pipeline. For every match found in the database, the relative time difference is computed:
+The clip in the figure above is `demo_queries/stress_sample4.wav`: 10 seconds of *Killer Queen*, starting 22 s into the song, with *You Really Got A Hold On Me* (also in the library) mixed in 5 dB quieter.
 
-    Offset = t_song_anchor - t_query_anchor
+| Step | Result |
+|---|---|
+| Sound | 480,000 samples at 48 kHz, so no resampling is needed |
+| Spectrogram | 513 frequency bins × 936 frames = 480,168 points |
+| Peaks | 400 (40 per second) |
+| Hashes | 1,194 |
+| Best song | *Killer Queen*: 39 hashes agree on frame 2,063, which is 22.0 s into the song |
+| Next best | *You Really Got A Hold On Me*: 23. Every other song: 3 or less |
+| Decision | 39 is at least 12, so the app names *Killer Queen* |
+| Time in the app | 40 ms: load 8.9, spectrogram 14, peaks 13, hashing 0.1, lookup 2.4, scoring 1.2 (ms) |
 
-If the query is a true match for a specific database track, thousands of matching hashes will share the exact same structural time offset, forming a massive, sharp spike in the delta histogram. Random noise, cross-talk, or incorrect songs will have scattered, uniformly distributed offsets.
+The quieter song comes second with a spike of its own: the method hears both songs and names the louder one.
 
----
+## Charts
 
-## 🚀 Key System Features
+### Before and after, condition by condition
 
-* **Robust Feature Extraction Engine**: Computes high-fidelity STFT arrays coupled with a duration-proportional peak collection mechanism to maintain matching integrity across varying clip lengths.
-* **Combinatorial Hashing Matrix**: Implements a dedicated forward-looking fan-out pairing routine to build high-entropy keys that resist intense environmental distortion.
-* **Noise Floor & False-Positive Guard**: Evaluates candidate matches using relative time-offset histograms. Implements a rigorous **safety matching threshold of 30 hashes** to confidently filter out random noise or stress-test anomalies during evaluation.
-* **Theme-Agnostic UI Optimization**: Injects custom high-contrast CSS to guarantee crisp text legibility and bright teal/white contrast rows regardless of whether the browser is running native Light or Dark mode settings.
-* **Granular Latency Profiling**: Real-time analytical dashboard tracks runtime execution metrics down to the millisecond across Spectrogram creation, Constellation mapping, Hashing, Database search, and Histogram scoring.
-* **Batch Processing Platform**: Supports multi-file sequential query processing that automatically aggregates batch test data into a downloadable, standardized results.csv sheet.
+![Held-out clips named correctly, before and after, for 5- and 15-second clips under ten conditions. Resampled clips rise from 0–4% to 94–99%; pitch changes stay at 0%; a 3% tempo change rises to 27% and 45%](docs/results.png)
 
----
+What still fails:
 
-## 📂 Project Architecture
+- **Pitch up 0.3 semitone: 0%.** Every peak moves to another frequency bin, so the hashes change. This is a known limit of this kind of fingerprint.
+- **Tempo 3% faster: 27% of 5-second clips, 45% of 15-second ones.** The time gaps between peaks shrink by 3%, which breaks most hashes.
+- **Short clips in loud noise:** 72% of 5-second clips are named when the noise is as loud as the music, against 98% of 15-second clips.
 
-    ├── .gitignore                   # Prevents tracking local metadata and temporary cache files
-    ├── README.md                    # Project documentation and user guide
-    ├── app.py                       # Main Streamlit web application layout and pipeline
-    ├── requirements.txt             # Required Python libraries (librosa, scipy, streamlit, etc.)
-    ├── EE200 Q3.ipynb               # Core assignment Jupyter Notebook containing calculations
-    ├── database_cache.pkl           # Pre-computed binary hash fingerprint database loaded by app.py
-    ├── songs/                       # Directory containing full-length reference audio dataset (.mp3)
-    └── demo_queries/                # Standard and distorted audio samples used for UI stress tests (.wav)
+<details>
+<summary>The numbers behind the chart (percent of 100 clips per cell)</summary>
 
----
+| Condition | 5 s before | 5 s after | 15 s before | 15 s after |
+|---|--:|--:|--:|--:|
+| clean | 96% | 96% | 99% | 99% |
+| noise at 10 dB SNR | 86% | 96% | 99% | 99% |
+| noise as loud as the music (0 dB SNR) | 32% | 72% | 87% | 98% |
+| resampled to 44.1 kHz | 4% | 96% | 4% | 99% |
+| resampled to 22.05 kHz | 0% | 96% | 0% | 99% |
+| resampled to 16 kHz | 0% | 96% | 0% | 99% |
+| resampled to 8 kHz | 0% | 94% | 0% | 99% |
+| pitch up 0.3 semitone | 0% | 0% | 0% | 0% |
+| tempo 3% faster | 2% | 27% | 2% | 45% |
+| speaker, room and mic (simulated) | 52% | 92% | 97% | 99% |
 
-## 💻 Local Setup & Execution
+</details>
 
-Follow these step-by-step instructions to configure the environment and execute the system locally on your workstation.
+### Why the threshold is 12
 
-### 1. Clone the Workspace
-Open your terminal window and clone the project repository from GitHub:
+![Two histograms of match scores on the tuning clips. Wrong songs never score above 10; most right songs score between 12 and 1,000. A dashed line at 12 separates them](docs/threshold.png)
 
-    git clone https://github.com/Ayush-Mishra6343/EE200-Audio-Fingerprinting.git
-    cd EE200-Audio-Fingerprinting
+For each tuning clip, the benchmark also records the best score among the *other* 49 songs: what the app would report if the clip's song were missing from the library. On 2,020 tuning clips that score never went above 10, so the app asks for 12. On the held-out clips, the highest such score was 7.
 
-### 2. Activate the Virtual Environment
-Ensure your local Python environment is isolated. If you are running on Windows using PowerShell, execute:
+## Run it
 
-    .venv\Scripts\Activate.ps1
+```
+pip install -r requirements.txt
+python -m streamlit run app.py
+```
 
-If you are operating on a macOS or Linux platform, run:
+The fingerprint library (`database_cache.pkl`) and the demo clips are in the repository, so the app runs as is. The 50 songs are not, because they are copyrighted; the library holds only their fingerprints.
 
-    source .venv/bin/activate
+Without the songs:
 
-### 3. Install Required Dependencies
-Deploy all required mathematical, signal processing, and user interface libraries using pip:
+```
+python -m unittest discover tests -v    # 13 tests on synthetic audio
+python make_figures.py                  # redraw the three charts in docs/ from results/
+```
 
-    pip install -r requirements.txt
+With your own copies of the 50 songs in `songs/`:
 
-### 4. Launch the Streamlit Dashboard
-Execute the server script to boot up the interactive interface:
+```
+python build_database.py                                    # rebuild database_cache.pkl
+python evaluate.py --split tune                             # pick the threshold -> results/threshold.json
+python evaluate.py --split test --baseline-commit 3bebf03   # before vs after -> results/benchmark.json
+```
 
-    python -m streamlit run app.py
+| File | What it is |
+|---|---|
+| [`fingerprint.py`](fingerprint.py) | The matcher: resampling, spectrogram, peaks, hashes, lookup and scoring |
+| [`app.py`](app.py) | The Streamlit app: library view, identify a clip (upload, record or try a sample), and batch mode with `results.csv` export |
+| [`build_database.py`](build_database.py) | Builds `database_cache.pkl` from `songs/` |
+| [`evaluate.py`](evaluate.py) | The benchmark behind every number in this README |
+| [`make_figures.py`](make_figures.py) | Draws the figures in `docs/` |
+| [`tests/`](tests/) | Unit tests on synthetic audio |
+| [`EE200 Q3.ipynb`](EE200%20Q3.ipynb) | The original course notebook |
 
-Once initialized, the local deployment server will automatically spin up and launch a fresh viewport tab inside your default web browser at http://localhost:8501.
+## Limitations
 
----
+- **Pitch and tempo changes** break the hashes (see the chart above). Handling them needs a different fingerprint design.
+- **Not yet tested with a real microphone.** The speaker, room and mic condition is simulated: a 200 Hz–8 kHz band, a 0.4 s reverb tail and noise at 15 dB SNR. The app's record button works, but its accuracy has not been measured.
+- **50 songs.** A bigger library makes chance agreements more likely, so the threshold should be picked again with `evaluate.py --split tune`.
+- **The library is a pickle file.** Loading a pickle can run code, so only load libraries you built or trust.
 
-## 📊 Streamlit User Interface Guide
+## What I built
 
-The application features a structured three-tab navigation matrix designed for comprehensive system evaluation.
-
-### Tab 1: Library Catalog Showcase
-* Displays an overview of all reference tracks currently indexed inside the system database.
-* Renders localized time-frequency constellation point maps for each track.
-* Displays the total number of pre-computed hash tokens stored per song.
-
-### Tab 2: Single Clip Forensic Identifier
-* Allows users to upload custom query audio assets (.wav, .mp3, .m4a, .flac) via a drag-and-drop panel.
-* Features a quick-test dock providing instant selection between Standard queries and Distorted stress-test samples.
-* Renders side-by-side graphical extractions (Log-Spectrogram view vs. Clean Constellation Map).
-* Generates an interactive delta-time alignment histogram displaying the exact statistical match spike.
-
-### Tab 3: Mass Batch Evaluator Engine
-* Allows for the concurrent upload of multiple query tracks to test bulk processing throughput.
-* Automatically processes files sequentially, applying the matching safety threshold to filter false matches.
-* Generates an on-screen tracking dataframe showing file names alongside corresponding predictions.
-* Provides a one-click download button for a standardized results.csv tracking file matching the requested template format.
-
----
-
-## 🛠️ Troubleshooting & Configuration
-
-### 1. Light Mode Text Visibility
-If your native browser configuration is set to Light Mode, Streamlit may attempt to override text parameters to dark gray. The application includes a custom CSS injection block targeting data-testid="stTable" to hard-force cells to high-contrast white #ffffff and headers to teal #00ffcc, rendering text perfectly across all machine configurations.
-
-### 2. Threshold Constraints
-The matching limit is bounded at 30 hashes. If a query yields peak alignments below this index line, the dashboard triggers an intentional IDENTIFICATION FAILED block, reporting the trace as None or Signal Confidence Too Low to prevent noise floor artifacts from causing false classifications.
-
----
-
-## 🎓 Academic Submission Notice
-This system has been developed as an official final project package submission for EE200 (Signals, Systems & Networks) at the Indian Institute of Technology Kanpur (IITK). All core digital signal processing functions, algorithmic mathematical derivations, and noise-floor validation thresholds were fully sandboxed, tested, and validated inside the workspace notebook (EE200 Q3.ipynb) prior to UI compilation and deployment.
+- **The method, in the course notebook** ([`EE200 Q3.ipynb`](EE200%20Q3.ipynb)): spectrogram peak picking, pair hashing and offset voting, tried on a 50-song library, plus the demo and stress-test clips that the app offers.
+- **The app:** the library view, single-clip identification with timings and plots, batch mode with `results.csv` export, and the deployment on Streamlit Community Cloud.
+- **A later revision:** the matcher moved into one tested module, the sample-rate fix, a threshold chosen on tuning clips, and the held-out benchmark above.
